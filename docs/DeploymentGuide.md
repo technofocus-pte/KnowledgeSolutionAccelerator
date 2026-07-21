@@ -82,6 +82,7 @@ Ensure you have access to an [Azure subscription](https://azure.microsoft.com/fr
 - [PowerShell 7.0+](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell) 
 - [Azure CLI (az) 1.18.0+](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli-windows?tabs=azure-cli)
 - [Azure Developer CLI (azd) 1.18.0+](https://aka.ms/install-azd)
+- [Bicep CLI 0.33.0+](https://learn.microsoft.com/azure/azure-resource-manager/bicep/install)
 - [Helm](https://helm.sh/docs/intro/install/)
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/)
 - [Git](https://git-scm.com/downloads)
@@ -122,6 +123,8 @@ Review the configuration options below. You can customize any settings that meet
 | **Use Case** | POCs, development, testing | Production workloads |
 | **Framework** | Basic configuration | [Well-Architected Framework](https://learn.microsoft.com/en-us/azure/well-architected/) |
 | **Features** | Core functionality | Reliability, security, operational excellence |
+| **Backend API Access** | Public (accessible via ingress) | Private (internal-only, not exposed to public internet) |
+| **Network Policies** | None | Kubernetes NetworkPolicy isolates backend from external traffic |
 
 **To use production configuration:**
 
@@ -145,7 +148,33 @@ azd env set AZURE_ENV_VM_ADMIN_USERNAME <your-username>
 azd env set AZURE_ENV_VM_ADMIN_PASSWORD <your-password>
 ```
 
-### 3.3 Advanced Configuration (Optional)
+### 3.3 WAF Deployment: Network Architecture (Production Only)
+
+> **Note:** This section describes the networking architecture automatically configured when using the **Production** deployment type (WAF mode).
+
+When deploying with WAF configuration (`enablePrivateNetworking: true`), the following security measures are applied:
+
+- **Public Ingress (Frontend Only)**: Only the frontend web application is exposed through the public nginx ingress. **No backend API routes are on the public ingress** — backend services are completely private.
+- **Server-Side Proxy**: The frontend container (Vite) acts as a reverse proxy. Browser API calls to `/backend` are intercepted by the frontend server and forwarded internally to the backend service via ClusterIP DNS — the request never leaves the cluster.
+- **ClusterIP Services**: Backend services (`aiservice`, `kernelmemory`) use ClusterIP services for internal communication only. They have no public IP or external load balancer.
+- **Kubernetes Network Policies**: NetworkPolicy resources enforce traffic isolation — backend pods only accept traffic from frontend pods and the ingress controller within the cluster.
+- **Private Endpoints**: All Azure PaaS services (Cosmos DB, Storage, Search, OpenAI, etc.) use private endpoints and are not accessible from the public internet.
+
+**Traffic Flow (WAF mode):**
+```
+Internet → Public Ingress (nginx) → / → Frontend (frontapp:5900)
+                                              ↓
+                                    Vite Proxy (server-side)
+                                    /backend → aiservice (ClusterIP, internal only)
+                                    /api     → aiservice (ClusterIP, internal only)
+                                                   ↓
+                                             Azure PaaS (via Private Endpoints)
+
+Backend API from internet → NOT ROUTABLE (no public ingress route exists)
+Direct access to backend pods → BLOCKED by NetworkPolicy
+```
+
+### 3.4 Advanced Configuration (Optional)
 
 <details>
 <summary><b>Configurable Parameters</b></summary>
@@ -463,3 +492,42 @@ Now that your deployment is complete and tested, explore these resources to enha
 - 🐛 **Issues:** Check [Troubleshooting Guide](./TroubleShootingSteps.md)
 - 💬 **Support:** Review [Support Guidelines](../SUPPORT.md)
 - 🔧 **Development:** See [Contributing Guide](../CONTRIBUTING.md)
+
+## Advanced: Deploy Local Changes
+
+If you have made local code changes (e.g., UI updates, backend modifications) and want to deploy them to your existing Azure environment, follow these steps. This process rebuilds the container images from your local source code and redeploys them to the Kubernetes cluster.
+
+### Prerequisites
+
+- An existing deployment completed via [Step 4](#step-4-deploy-the-solution) and [Step 5](#step-5-post-deployment-configuration)
+- **Docker Desktop** must be running on your machine
+- **PowerShell 7.0+** installed
+
+### Steps
+
+1. **Ensure Docker Desktop is running** — The script builds container images locally, so Docker must be active before proceeding.
+
+2. **Open PowerShell and navigate to the Deployment folder:**
+   ```shell
+   cd .\Deployment\
+   ```
+
+3. **Run the deployment script:**
+
+   ```shell
+   .\resourcedeployment.ps1
+   ```
+
+   **If you deployed using custom templates or `az deployment group` commands:**
+   ```shell
+   .\resourcedeployment.ps1 -ResourceGroupName "<your-resource-group-name>"
+   ```
+
+4. **Wait for the script to complete** — The script will:
+   - Build new Docker images from your local code
+   - Push the updated images to Azure Container Registry
+   - Restart the Kubernetes deployments to pull the latest images
+
+5. **Verify your changes** — Access the application URL and confirm your local changes are reflected.
+
+> **⚠️ Note:** The script rebuilds and redeploys **all** container images (frontend, backend, and kernel memory). Expect the process to take approximately 20-30 minutes depending on your network speed.
